@@ -138,6 +138,63 @@
             </leafNode>
           </children>
         </node>
+        <tagNode name="custom">
+          <properties>
+            <help>Custom vendor-specific information enterprise number</help>
+            <valueHelp>
+              <format>u32:1-4294967295</format>
+              <description>DHCPv6 enterprise number</description>
+            </valueHelp>
+            <constraint>
+              <validator name="numeric" argument="--range 1-4294967295"/>
+            </constraint>
+            <constraintErrorMessage>Enterprise number must be between 1 and 4294967295</constraintErrorMessage>
+          </properties>
+          <children>
+            <tagNode name="sub-option">
+              <properties>
+                <help>Vendor-specific sub-option code</help>
+                <valueHelp>
+                  <format>u32:1-65535</format>
+                  <description>DHCPv6 vendor-specific sub-option code</description>
+                </valueHelp>
+                <constraint>
+                  <validator name="numeric" argument="--range 1-65535"/>
+                </constraint>
+                <constraintErrorMessage>Sub-option code must be between 1 and 65535</constraintErrorMessage>
+              </properties>
+              <children>
+                <leafNode name="type">
+                  <properties>
+                    <help>DHCPv6 option data type</help>
+                    <completionHelp>
+                      <list>binary boolean empty fqdn int8 int16 int32 ipv4-address ipv6-address ipv6-prefix string uint8 uint16 uint32</list>
+                    </completionHelp>
+                    <constraint>
+                      <regex>(binary|boolean|empty|fqdn|int8|int16|int32|ipv4-address|ipv6-address|ipv6-prefix|string|uint8|uint16|uint32)</regex>
+                    </constraint>
+                    <constraintErrorMessage>Invalid DHCPv6 option data type</constraintErrorMessage>
+                  </properties>
+                </leafNode>
+                <leafNode name="value">
+                  <properties>
+                    <help>Vendor-specific sub-option value</help>
+                    <valueHelp>
+                      <format>txt</format>
+                      <description>Value in the format expected by the selected Kea option type</description>
+                    </valueHelp>
+                  </properties>
+                </leafNode>
+                <leafNode name="always-send">
+                  <properties>
+                    <help>Always send this vendor-specific sub-option</help>
+                    <valueless/>
+                  </properties>
+                </leafNode>
+              </children>
+            </tagNode>
+          </children>
+        </tagNode>
       </children>
     </node>
   </children>

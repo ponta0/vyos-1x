@@ -63,6 +63,32 @@ kea6_options = {
     'capwap_controller': 'capwap-ac-v6',
 }
 
+kea6_custom_vendor_option_types = (
+    'binary',
+    'boolean',
+    'empty',
+    'fqdn',
+    'int8',
+    'int16',
+    'int32',
+    'ipv4-address',
+    'ipv6-address',
+    'ipv6-prefix',
+    'string',
+    'uint8',
+    'uint16',
+    'uint32',
+)
+
+kea6_custom_vendor_integer_ranges = {
+    'int8': (-128, 127),
+    'int16': (-32768, 32767),
+    'int32': (-2147483648, 2147483647),
+    'uint8': (0, 255),
+    'uint16': (0, 65535),
+    'uint32': (0, 4294967295),
+}
+
 kea_ctrl_socket = '/var/run/kea/dhcp{inet}{vrf_append}-ctrl-socket'
 
 
@@ -306,7 +332,118 @@ def kea6_parse_options(config):
             {'name': 'tftp-servers', 'code': 2, 'space': 'cisco', 'data': cisco_tftp}
         )
 
+    custom_options = dict_search_args(config, 'vendor_option', 'custom')
+    if custom_options:
+        for enterprise, enterprise_config in custom_options.items():
+            sub_options = enterprise_config.get('sub_option', {})
+            if not sub_options:
+                continue
+
+            # Kea only sends vendor space sub-options if the parent vendor-opts
+            # option is present. A sub-option marked always-send therefore also
+            # marks the parent vendor-opts as always-send for that enterprise.
+            vendor_opts = {'name': 'vendor-opts', 'data': enterprise}
+            if any('always_send' in sub_config for sub_config in sub_options.values()):
+                vendor_opts['always-send'] = True
+            options.append(vendor_opts)
+
+            for code, sub_config in sub_options.items():
+                option_data = {
+                    'name': f'vendor-{enterprise}-option-{code}',
+                    'space': f'vendor-{enterprise}',
+                    'code': int(code),
+                    'data': sub_config.get('value', ''),
+                }
+
+                if sub_config.get('type') == 'binary':
+                    option_data['csv-format'] = False
+
+                if 'always_send' in sub_config:
+                    option_data['always-send'] = True
+
+                options.append(option_data)
+
     return options
+
+
+def _kea6_parse_option_defs_from_options(config):
+    option_defs = []
+    custom_options = dict_search_args(config, 'vendor_option', 'custom')
+
+    if not custom_options:
+        return option_defs
+
+    for enterprise, enterprise_config in custom_options.items():
+        sub_options = enterprise_config.get('sub_option', {})
+        for code, sub_config in sub_options.items():
+            if 'type' not in sub_config:
+                raise ConfigError(
+                    f'DHCPv6 vendor-option custom {enterprise} sub-option '
+                    f'{code} requires a type'
+                )
+
+            option_defs.append(
+                {
+                    'name': f'vendor-{enterprise}-option-{code}',
+                    'code': int(code),
+                    'space': f'vendor-{enterprise}',
+                    'type': sub_config['type'],
+                }
+            )
+
+    return option_defs
+
+
+def _kea6_parse_option_defs_from_network(config):
+    option_defs = []
+
+    if 'option' in config:
+        option_defs.extend(_kea6_parse_option_defs_from_options(config['option']))
+
+    if 'subnet' in config:
+        for subnet_config in config['subnet'].values():
+            if 'option' in subnet_config:
+                option_defs.extend(
+                    _kea6_parse_option_defs_from_options(subnet_config['option'])
+                )
+
+            if 'range' in subnet_config:
+                for range_config in subnet_config['range'].values():
+                    if 'option' in range_config:
+                        option_defs.extend(
+                            _kea6_parse_option_defs_from_options(
+                                range_config['option']
+                            )
+                        )
+
+            if 'static_mapping' in subnet_config:
+                for host_config in subnet_config['static_mapping'].values():
+                    if 'option' in host_config:
+                        option_defs.extend(
+                            _kea6_parse_option_defs_from_options(host_config['option'])
+                        )
+
+    return option_defs
+
+
+def kea6_parse_option_defs(shared_networks):
+    option_defs = []
+    seen = {}
+
+    for network_config in shared_networks.values():
+        for option_def in _kea6_parse_option_defs_from_network(network_config):
+            key = (option_def['space'], option_def['code'])
+            if key in seen:
+                if seen[key]['type'] != option_def['type']:
+                    raise ConfigError(
+                        f'DHCPv6 vendor option {option_def["space"]} code '
+                        f'{option_def["code"]} is defined with multiple types'
+                    )
+                continue
+            seen[key] = option_def
+            option_defs.append(option_def)
+
+    return option_defs
 
 
 def kea6_parse_subnet(subnet, config):

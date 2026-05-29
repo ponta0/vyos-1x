@@ -59,6 +59,12 @@
 {% endif %}
         ],
 {% if shared_network_name is vyos_defined %}
+{%     set _opt_defs = shared_network_name | kea6_option_def_json %}
+{%     if _opt_defs != '[]' %}
+        "option-def": {{ _opt_defs }},
+{%     endif %}
+{% endif %}
+{% if shared_network_name is vyos_defined %}
         "shared-networks": {{ shared_network_name | kea6_shared_network_json }},
 {% endif %}
         "loggers": [

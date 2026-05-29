@@ -15,6 +15,7 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import os
+import re
 
 from sys import exit
 from sys import argv
@@ -24,6 +25,8 @@ from ipaddress import ip_address
 from ipaddress import ip_network
 
 from vyos.config import Config
+from vyos.kea import kea6_custom_vendor_integer_ranges
+from vyos.kea import kea6_custom_vendor_option_types
 from vyos.kea import kea_test_config
 from vyos.template import render
 from vyos.utils.process import call
@@ -45,6 +48,122 @@ lease_file = ''
 lease_file_glob = ''
 
 user_group = '_kea'
+
+
+def _verify_custom_vendor_option_value(option_type, value, enterprise, code, context):
+    if option_type == 'binary':
+        if not re.fullmatch(r'([0-9a-fA-F]{2})+', value):
+            raise ConfigError(
+                f'Binary value for DHCPv6 vendor-option custom {enterprise} '
+                f'sub-option {code} in {context} must be an even number of '
+                'hexadecimal digits'
+            )
+
+    if option_type in kea6_custom_vendor_integer_ranges:
+        min_value, max_value = kea6_custom_vendor_integer_ranges[option_type]
+        try:
+            int_value = int(value, 10)
+        except ValueError:
+            raise ConfigError(
+                f'Value for DHCPv6 vendor-option custom {enterprise} '
+                f'sub-option {code} in {context} must be a decimal integer'
+            )
+
+        if not min_value <= int_value <= max_value:
+            raise ConfigError(
+                f'Value for DHCPv6 vendor-option custom {enterprise} '
+                f'sub-option {code} in {context} must be between '
+                f'{min_value} and {max_value}'
+            )
+
+    if option_type == 'boolean' and value not in ('true', 'false'):
+        raise ConfigError(
+            f'Boolean value for DHCPv6 vendor-option custom {enterprise} '
+            f'sub-option {code} in {context} must be "true" or "false"'
+        )
+
+    if option_type in ('ipv4-address', 'ipv6-address'):
+        try:
+            address = ip_address(value)
+        except ValueError:
+            raise ConfigError(
+                f'Value for DHCPv6 vendor-option custom {enterprise} '
+                f'sub-option {code} in {context} must be a valid {option_type}'
+            )
+
+        if option_type == 'ipv4-address' and address.version != 4:
+            raise ConfigError(
+                f'Value for DHCPv6 vendor-option custom {enterprise} '
+                f'sub-option {code} in {context} must be an IPv4 address'
+            )
+
+        if option_type == 'ipv6-address' and address.version != 6:
+            raise ConfigError(
+                f'Value for DHCPv6 vendor-option custom {enterprise} '
+                f'sub-option {code} in {context} must be an IPv6 address'
+            )
+
+    if option_type == 'ipv6-prefix':
+        try:
+            prefix = ip_network(value, strict=True)
+        except ValueError:
+            raise ConfigError(
+                f'Value for DHCPv6 vendor-option custom {enterprise} '
+                f'sub-option {code} in {context} must be a valid IPv6 prefix'
+            )
+
+        if prefix.version != 6:
+            raise ConfigError(
+                f'Value for DHCPv6 vendor-option custom {enterprise} '
+                f'sub-option {code} in {context} must be an IPv6 prefix'
+            )
+
+
+def _verify_custom_vendor_options(option_config, context, option_defs):
+    custom_options = dict_search('vendor_option.custom', option_config)
+    if not custom_options:
+        return
+
+    for enterprise, enterprise_config in custom_options.items():
+        for code, sub_config in enterprise_config.get('sub_option', {}).items():
+            if 'type' not in sub_config:
+                raise ConfigError(
+                    f'Type is required for DHCPv6 vendor-option custom '
+                    f'{enterprise} sub-option {code} in {context}'
+                )
+
+            option_type = sub_config['type']
+            if option_type not in kea6_custom_vendor_option_types:
+                raise ConfigError(
+                    f'Unsupported DHCPv6 vendor-option custom type "{option_type}" '
+                    f'for enterprise {enterprise} sub-option {code} in {context}'
+                )
+
+            option_key = (enterprise, code)
+            if option_key in option_defs and option_defs[option_key] != option_type:
+                raise ConfigError(
+                    f'DHCPv6 vendor-option custom {enterprise} sub-option {code} '
+                    f'is defined with both "{option_defs[option_key]}" and '
+                    f'"{option_type}" types'
+                )
+            option_defs[option_key] = option_type
+
+            if option_type == 'empty' and 'value' in sub_config:
+                raise ConfigError(
+                    f'Value must not be set for empty DHCPv6 vendor-option '
+                    f'custom {enterprise} sub-option {code} in {context}'
+                )
+
+            if option_type != 'empty' and 'value' not in sub_config:
+                raise ConfigError(
+                    f'Value is required for DHCPv6 vendor-option custom '
+                    f'{enterprise} sub-option {code} in {context}'
+                )
+
+            if 'value' in sub_config:
+                _verify_custom_vendor_option_value(
+                    option_type, sub_config['value'], enterprise, code, context
+                )
 
 
 def _override_for_vrf(vrf_name):
@@ -120,12 +239,20 @@ def verify(dhcpv6):
     subnets = []
     subnet_ids = []
     listen_ok = False
+    custom_vendor_option_defs = {}
     for network, network_config in dhcpv6['shared_network_name'].items():
         # A shared-network requires a subnet definition
         if 'subnet' not in network_config:
             raise ConfigError(f'No DHCPv6 lease subnets configured for "{network}". '\
                               'At least one lease subnet must be configured for '\
                               'each shared network!')
+
+        if 'option' in network_config:
+            _verify_custom_vendor_options(
+                network_config['option'],
+                f'shared-network "{network}"',
+                custom_vendor_option_defs,
+            )
 
         for subnet, subnet_config in network_config['subnet'].items():
             if 'subnet_id' not in subnet_config:
@@ -183,6 +310,13 @@ def verify(dhcpv6):
                         if not ip_network(prefix).subnet_of(ip_network(subnet)):
                             raise ConfigError(f'Range prefix "{prefix}" is not in subnet "{subnet}"')
 
+                    if 'option' in range_config:
+                        _verify_custom_vendor_options(
+                            range_config['option'],
+                            f'range "{num}" in subnet "{subnet}"',
+                            custom_vendor_option_defs,
+                        )
+
             # Prefix delegation sanity checks
             if 'prefix_delegation' in subnet_config:
                 if 'prefix' not in subnet_config['prefix_delegation']:
@@ -224,6 +358,13 @@ def verify(dhcpv6):
             # Static mappings don't require anything (but check if IP is in subnet if it's set)
             if 'static_mapping' in subnet_config:
                 for mapping, mapping_config in subnet_config['static_mapping'].items():
+                    if 'option' in mapping_config:
+                        _verify_custom_vendor_options(
+                            mapping_config['option'],
+                            f'static mapping "{mapping}" in subnet "{subnet}"',
+                            custom_vendor_option_defs,
+                        )
+
                     if 'ipv6_address' in mapping_config:
                         # Static address must be in subnet
                         for address in mapping_config['ipv6_address']:
@@ -240,8 +381,17 @@ def verify(dhcpv6):
                                             f'static mapping "{mapping}" within shared-network "{network}, {subnet}"!')
 
             if 'option' in subnet_config:
+                _verify_custom_vendor_options(
+                    subnet_config['option'],
+                    f'subnet "{subnet}"',
+                    custom_vendor_option_defs,
+                )
+
                 if 'vendor_option' in subnet_config['option']:
-                    if len(dict_search('option.vendor_option.cisco.tftp_server', subnet_config)) > 2:
+                    cisco_tftp = dict_search(
+                        'option.vendor_option.cisco.tftp_server', subnet_config
+                    )
+                    if cisco_tftp and len(cisco_tftp) > 2:
                         raise ConfigError(f'No more than two Cisco tftp-servers should be defined for subnet "{subnet}"!')
 
             # Subnets must be unique

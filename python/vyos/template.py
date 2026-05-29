@@ -1084,6 +1084,15 @@ def kea6_shared_network_json(shared_networks):
 
     return dumps(out, indent=4)
 
+
+@register_filter('kea6_option_def_json')
+def kea6_option_def_json(shared_networks):
+    from vyos.kea import kea6_parse_option_defs
+    from json import dumps
+
+    return dumps(kea6_parse_option_defs(shared_networks), indent=4)
+
+
 @register_test('vyos_defined')
 def vyos_defined(value, test_value=None, var_type=None):
     """

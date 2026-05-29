@@ -368,6 +368,164 @@ class TestServiceDHCPv6Server(VyOSUnitTestSHIM.TestCase):
         # Check for running process
         self.assertTrue(process_named_running(PROCESS_NAME))
 
+    def test_custom_vendor_options(self):
+        shared_net_name = 'SMOKE-4'
+        pool = base_path + ['shared-network-name', shared_net_name, 'subnet', subnet]
+        vendor_option = pool + ['option', 'vendor-option']
+        custom = vendor_option + ['custom', '210', 'sub-option']
+        conf_path = ['Dhcp6', 'shared-networks']
+
+        self.cli_set(pool + ['subnet-id', '1'])
+        self.cli_set(vendor_option + ['cisco', 'tftp-server', dns_1])
+
+        self.cli_set(custom + ['201', 'type', 'binary'])
+        self.cli_set(custom + ['201', 'value', '01020304'])
+        self.cli_set(custom + ['201', 'always-send'])
+        self.cli_set(custom + ['202', 'type', 'string'])
+        self.cli_set(custom + ['202', 'value', 'example-string'])
+        self.cli_set(custom + ['202', 'always-send'])
+        self.cli_set(custom + ['204', 'type', 'fqdn'])
+        self.cli_set(custom + ['204', 'value', 'vendor.example'])
+        self.cli_set(custom + ['204', 'always-send'])
+        self.cli_set(custom + ['210', 'type', 'fqdn'])
+        self.cli_set(custom + ['210', 'value', 'service.vendor.example'])
+        self.cli_set(custom + ['210', 'always-send'])
+
+        self.cli_commit()
+
+        config = read_file(KEA6_CONF)
+        obj = loads(config)
+
+        self.verify_config_object(
+            obj,
+            ['Dhcp6', 'option-def'],
+            {
+                'name': 'vendor-210-option-201',
+                'code': 201,
+                'space': 'vendor-210',
+                'type': 'binary',
+            },
+        )
+        self.verify_config_object(
+            obj,
+            ['Dhcp6', 'option-def'],
+            {
+                'name': 'vendor-210-option-204',
+                'code': 204,
+                'space': 'vendor-210',
+                'type': 'fqdn',
+            },
+        )
+        self.verify_config_object(
+            obj,
+            conf_path + [0, 'subnet6', 0, 'option-data'],
+            {'name': 'tftp-servers', 'code': 2, 'space': 'cisco', 'data': [dns_1]},
+        )
+        self.verify_config_object(
+            obj,
+            conf_path + [0, 'subnet6', 0, 'option-data'],
+            {'name': 'vendor-opts', 'data': '210', 'always-send': True},
+        )
+        self.verify_config_object(
+            obj,
+            conf_path + [0, 'subnet6', 0, 'option-data'],
+            {
+                'name': 'vendor-210-option-201',
+                'space': 'vendor-210',
+                'code': 201,
+                'data': '01020304',
+                'csv-format': False,
+                'always-send': True,
+            },
+        )
+        self.verify_config_object(
+            obj,
+            conf_path + [0, 'subnet6', 0, 'option-data'],
+            {
+                'name': 'vendor-210-option-204',
+                'space': 'vendor-210',
+                'code': 204,
+                'data': 'vendor.example',
+                'always-send': True,
+            },
+        )
+        self.verify_config_object(
+            obj,
+            conf_path + [0, 'subnet6', 0, 'option-data'],
+            {
+                'name': 'vendor-210-option-210',
+                'space': 'vendor-210',
+                'code': 210,
+                'data': 'service.vendor.example',
+                'always-send': True,
+            },
+        )
+
+        self.assertTrue(process_named_running(PROCESS_NAME))
+
+    def test_custom_vendor_option_validation(self):
+        shared_net_name = 'SMOKE-5'
+        pool = base_path + ['shared-network-name', shared_net_name, 'subnet', subnet]
+        custom = pool + ['option', 'vendor-option', 'custom', '210', 'sub-option']
+
+        def expect_failure(code, option_type, value):
+            path = custom + [code]
+            self.cli_set(path + ['type', option_type])
+            self.cli_set(path + ['value', value])
+
+            with self.assertRaises(ConfigSessionError):
+                self.cli_commit()
+
+            self.cli_delete(path)
+
+        self.cli_set(pool + ['subnet-id', '1'])
+
+        expect_failure('201', 'binary', '123')
+        expect_failure('202', 'uint8', '256')
+        expect_failure('203', 'int8', '128')
+        expect_failure('204', 'boolean', 'yes')
+        expect_failure('205', 'empty', 'unexpected')
+        expect_failure('206', 'ipv6-prefix', '2001:db8::1/64')
+
+        self.cli_set(custom + ['201', 'type', 'binary'])
+        self.cli_set(custom + ['201', 'value', '1234'])
+        self.cli_commit()
+
+        self.assertTrue(process_named_running(PROCESS_NAME))
+
+    def test_custom_vendor_option_cross_network_type_conflict(self):
+        net_1 = 'SMOKE-6'
+        net_2 = 'SMOKE-7'
+        subnet_2 = '2001:db8:f00:1::/64'
+        pool_1 = base_path + ['shared-network-name', net_1, 'subnet', subnet]
+        pool_2 = base_path + ['shared-network-name', net_2, 'subnet', subnet_2]
+        custom_1 = pool_1 + [
+            'option',
+            'vendor-option',
+            'custom',
+            '210',
+            'sub-option',
+            '201',
+        ]
+        custom_2 = pool_2 + [
+            'option',
+            'vendor-option',
+            'custom',
+            '210',
+            'sub-option',
+            '201',
+        ]
+
+        self.cli_set(pool_1 + ['subnet-id', '1'])
+        self.cli_set(custom_1 + ['type', 'binary'])
+        self.cli_set(custom_1 + ['value', '1234'])
+        self.cli_set(pool_2 + ['subnet-id', '2'])
+        self.cli_set(custom_2 + ['type', 'string'])
+        self.cli_set(custom_2 + ['value', 'example-string'])
+
+        with self.assertRaises(ConfigSessionError):
+            self.cli_commit()
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2, failfast=VyOSUnitTestSHIM.TestCase.debug_on())
