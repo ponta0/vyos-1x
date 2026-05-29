@@ -403,6 +403,193 @@ class TestServiceDHCPServer(VyOSUnitTestSHIM.TestCase):
         )
         self.verify_service_running()
 
+    def test_dhcp_vendor_identifying_option(self):
+        shared_net_name = 'HGW-V4'
+        expected_data = (
+            '000000d247c906549b493f8205ca0a30323633333130313938'
+            'cc10086e74742d65617374026e65026a7000'
+            'd21f0377777707766572696e666f036867770a666c6574732d65617374026a7000'
+        )
+
+        range_0_start = inc_ip(subnet, 10)
+        range_0_stop = inc_ip(subnet, 20)
+        range_1_start = inc_ip(subnet, 40)
+        range_1_stop = inc_ip(subnet, 50)
+
+        self.setup_single_pool_range(
+            range_0_start, range_0_stop, range_1_start, range_1_stop, shared_net_name
+        )
+
+        pool = base_path + ['shared-network-name', shared_net_name, 'subnet', subnet]
+        vendor_identifying = pool + ['option', 'vendor-identifying']
+        self.cli_set(vendor_identifying + ['always-send'])
+        self.cli_set(
+            vendor_identifying
+            + ['vendor', '210', 'sub-option', '201', 'data', '549b493f8205']
+        )
+        self.cli_set(
+            vendor_identifying
+            + ['vendor', '210', 'sub-option', '202', 'data', '30323633333130313938']
+        )
+        self.cli_set(
+            vendor_identifying
+            + [
+                'vendor',
+                '210',
+                'sub-option',
+                '204',
+                'data',
+                '086e74742d65617374026e65026a7000',
+            ]
+        )
+        self.cli_set(
+            vendor_identifying
+            + [
+                'vendor',
+                '210',
+                'sub-option',
+                '210',
+                'data',
+                '0377777707766572696e666f036867770a666c6574732d65617374026a7000',
+            ]
+        )
+
+        self.cli_commit()
+
+        config = read_file(KEA4_CONF)
+        obj = loads(config)
+
+        self.verify_config_object(
+            obj,
+            ['Dhcp4', 'shared-networks', 0, 'subnet4', 0, 'option-data'],
+            {
+                'code': 125,
+                'space': 'dhcp4',
+                'csv-format': False,
+                'data': expected_data,
+                'always-send': True,
+            },
+        )
+        self.verify_service_running()
+
+    def test_dhcp_vendor_identifying_option_raw(self):
+        shared_net_name = 'SMOKE-1'
+        raw_data = '000000d24706549b493f8205'
+        vendor_data = '000000d206549b493f8205'
+
+        range_0_start = inc_ip(subnet, 10)
+        range_0_stop = inc_ip(subnet, 20)
+        range_1_start = inc_ip(subnet, 40)
+        range_1_stop = inc_ip(subnet, 50)
+
+        self.setup_single_pool_range(
+            range_0_start, range_0_stop, range_1_start, range_1_stop, shared_net_name
+        )
+
+        pool = base_path + ['shared-network-name', shared_net_name, 'subnet', subnet]
+        vendor_identifying = pool + ['option', 'vendor-identifying']
+        self.cli_set(
+            vendor_identifying + ['raw', '0x00:00:00:d2:47:06:54:9b:49:3f:82:05']
+        )
+
+        self.cli_commit()
+
+        config = read_file(KEA4_CONF)
+        obj = loads(config)
+
+        self.verify_config_object(
+            obj,
+            ['Dhcp4', 'shared-networks', 0, 'subnet4', 0, 'option-data'],
+            {
+                'code': 125,
+                'space': 'dhcp4',
+                'csv-format': False,
+                'data': raw_data,
+            },
+        )
+
+        option_data = self.walk_path(
+            obj, ['Dhcp4', 'shared-networks', 0, 'subnet4', 0, 'option-data']
+        )
+        option_125 = next(option for option in option_data if option.get('code') == 125)
+        self.assertFalse('always-send' in option_125)
+
+        self.cli_delete(vendor_identifying + ['raw'])
+        self.cli_set(vendor_identifying + ['vendor', '210', 'data', '549b493f8205'])
+
+        self.cli_commit()
+
+        config = read_file(KEA4_CONF)
+        obj = loads(config)
+
+        self.verify_config_object(
+            obj,
+            ['Dhcp4', 'shared-networks', 0, 'subnet4', 0, 'option-data'],
+            {
+                'code': 125,
+                'space': 'dhcp4',
+                'csv-format': False,
+                'data': vendor_data,
+            },
+        )
+
+        self.verify_service_running()
+
+    def test_dhcp_vendor_identifying_option_errors(self):
+        shared_net_name = 'SMOKE-ERR'
+
+        range_0_start = inc_ip(subnet, 10)
+        range_0_stop = inc_ip(subnet, 20)
+        range_1_start = inc_ip(subnet, 40)
+        range_1_stop = inc_ip(subnet, 50)
+
+        self.setup_single_pool_range(
+            range_0_start, range_0_stop, range_1_start, range_1_stop, shared_net_name
+        )
+
+        pool = base_path + ['shared-network-name', shared_net_name, 'subnet', subnet]
+        vi = pool + ['option', 'vendor-identifying']
+
+        self.cli_set(vi + ['raw', 'NOTHEX'])
+
+        # Test that invalid raw hex is rejected
+        with self.assertRaises(ConfigSessionError):
+            self.cli_commit()
+
+        self.cli_delete(vi)
+        self.cli_set(vi + ['raw', 'abc'])
+
+        # Test that odd-length raw hex is rejected
+        with self.assertRaises(ConfigSessionError):
+            self.cli_commit()
+
+        self.cli_delete(vi)
+        self.cli_set(vi + ['raw', '000000d2'])
+        self.cli_set(vi + ['vendor', '210', 'data', '549b493f8205'])
+
+        # Test that raw and vendor cannot be configured at the same time
+        with self.assertRaises(ConfigSessionError):
+            self.cli_commit()
+
+        self.cli_delete(vi)
+        self.cli_set(vi + ['vendor', '210', 'data', '549b493f8205'])
+        self.cli_set(
+            vi + ['vendor', '210', 'sub-option', '201', 'data', '549b493f8205']
+        )
+
+        # Test that vendor data and sub-options cannot be mixed
+        with self.assertRaises(ConfigSessionError):
+            self.cli_commit()
+
+        self.cli_delete(vi)
+        self.cli_set(vi + ['always-send'])
+
+        # Test that always-send requires raw or vendor data
+        with self.assertRaises(ConfigSessionError):
+            self.cli_commit()
+
+        self.cli_delete(vi)
+
     def test_dhcp_single_pool_options(self):
         shared_net_name = 'SMOKE-0815'
 

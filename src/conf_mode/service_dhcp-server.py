@@ -27,6 +27,7 @@ from netaddr import IPRange
 
 from vyos.config import Config
 from vyos.kea import kea_test_config
+from vyos.kea import kea_validate_dhcp4_vendor_identifying
 from vyos.pki import wrap_certificate
 from vyos.pki import wrap_private_key
 from vyos.template import render
@@ -231,6 +232,20 @@ def get_config(config=None):
         dhcp['any_ping_check'] = True
 
     return dhcp
+
+
+def verify_vendor_identifying_options(dhcp):
+    for option_config, path in dict_search_recursive(dhcp, 'option'):
+        vendor_identifying = option_config.get('vendor_identifying')
+        if not vendor_identifying:
+            continue
+
+        try:
+            kea_validate_dhcp4_vendor_identifying(vendor_identifying)
+        except ConfigError as e:
+            option_path = ' '.join(str(item).replace('_', '-') for item in path)
+            raise ConfigError(f'{option_path}: {e}') from e
+
 
 def verify_ddns_domain_servers(domain_type, domain):
     if 'dns_server' in domain:
@@ -540,6 +555,8 @@ def verify(dhcp):
                     remote_id = relay_agent_information_config['remote_id']
                     if not pattern.match(remote_id):
                         raise ConfigError(f'Invalid remote-id "{remote_id}" must be either text literal or hex string starting with 0x')
+
+    verify_vendor_identifying_options(dhcp)
 
     return None
 

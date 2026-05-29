@@ -77,6 +77,140 @@ def _format_hex_string(in_str):
     return out_str
 
 
+def _normalize_hex_string(value, name):
+    hex_string = value.strip()
+    if hex_string.lower().startswith('0x'):
+        hex_string = hex_string[2:]
+
+    hex_string = re.sub(r'[\s:]', '', hex_string).lower()
+
+    if not hex_string:
+        raise ConfigError(f'{name} must not be empty')
+
+    if len(hex_string) % 2:
+        raise ConfigError(f'{name} must contain an even number of hex digits')
+
+    if not re.fullmatch(r'[0-9a-f]+', hex_string):
+        raise ConfigError(f'{name} must contain only hexadecimal characters')
+
+    return hex_string
+
+
+def _build_dhcp4_vendor_identifying_option(config):
+    if 'raw' in config and 'vendor' in config:
+        raise ConfigError(
+            'DHCP Option 125 vendor-identifying raw and vendor entries '
+            'cannot be configured at the same time'
+        )
+
+    if 'always_send' in config and not {'raw', 'vendor'} & set(config):
+        raise ConfigError(
+            'DHCP Option 125 vendor-identifying always-send requires raw or vendor data'
+        )
+
+    if 'raw' in config:
+        payload = bytes.fromhex(
+            _normalize_hex_string(config['raw'], 'DHCP Option 125 raw data')
+        )
+    elif 'vendor' in config:
+        payload = b''
+        for enterprise in sorted(config['vendor'], key=int):
+            enterprise_number = int(enterprise)
+            vendor_config = config['vendor'][enterprise]
+
+            if not 0 <= enterprise_number <= 4294967295:
+                raise ConfigError(
+                    'DHCP Option 125 enterprise-number must be between 0 and 4294967295'
+                )
+
+            if 'data' in vendor_config and 'sub_option' in vendor_config:
+                raise ConfigError(
+                    f'DHCP Option 125 vendor {enterprise} data and sub-option '
+                    'cannot be configured at the same time'
+                )
+
+            if 'data' in vendor_config:
+                vendor_data = bytes.fromhex(
+                    _normalize_hex_string(
+                        vendor_config['data'],
+                        f'DHCP Option 125 vendor {enterprise} data',
+                    )
+                )
+            elif 'sub_option' in vendor_config:
+                vendor_data = b''
+                for code in sorted(vendor_config['sub_option'], key=int):
+                    sub_option_code = int(code)
+                    sub_option_config = vendor_config['sub_option'][code]
+
+                    if not 0 <= sub_option_code <= 255:
+                        raise ConfigError(
+                            'DHCP Option 125 sub-option code must be between 0 and 255'
+                        )
+
+                    if 'data' not in sub_option_config:
+                        raise ConfigError(
+                            f'DHCP Option 125 vendor {enterprise} sub-option '
+                            f'{code} requires data'
+                        )
+
+                    sub_option_data = bytes.fromhex(
+                        _normalize_hex_string(
+                            sub_option_config['data'],
+                            f'DHCP Option 125 vendor {enterprise} sub-option '
+                            f'{code} data',
+                        )
+                    )
+
+                    if len(sub_option_data) > 255:
+                        raise ConfigError(
+                            f'DHCP Option 125 vendor {enterprise} sub-option '
+                            f'{code} data must not exceed 255 bytes'
+                        )
+
+                    vendor_data += bytes(
+                        [sub_option_code, len(sub_option_data)]
+                    ) + sub_option_data
+            else:
+                raise ConfigError(
+                    f'DHCP Option 125 vendor {enterprise} requires data or sub-option'
+                )
+
+            if len(vendor_data) > 255:
+                raise ConfigError(
+                    f'DHCP Option 125 vendor {enterprise} data must not exceed '
+                    '255 bytes'
+                )
+
+            payload += (
+                enterprise_number.to_bytes(4, 'big')
+                + len(vendor_data).to_bytes(1, 'big')
+                + vendor_data
+            )
+    else:
+        raise ConfigError(
+            'DHCP Option 125 vendor-identifying requires raw or vendor data'
+        )
+
+    if len(payload) > 255:
+        raise ConfigError('DHCP Option 125 payload must not exceed 255 bytes')
+
+    option = {
+        'code': 125,
+        'space': 'dhcp4',
+        'csv-format': False,
+        'data': payload.hex(),
+    }
+
+    if 'always_send' in config:
+        option['always-send'] = True
+
+    return option
+
+
+def kea_validate_dhcp4_vendor_identifying(config):
+    _build_dhcp4_vendor_identifying_option(config)
+
+
 def _find_list_of_dict_index(lst, key='ip', value=''):
     """
     Find the index entry of list of dict matching the dict value
@@ -166,6 +300,11 @@ def kea_parse_options(config):
                 'data': unifi_controller,
                 'space': 'vendor-encapsulated-options-space',
             }
+        )
+
+    if 'vendor_identifying' in config:
+        options.append(
+            _build_dhcp4_vendor_identifying_option(config['vendor_identifying'])
         )
 
     return options

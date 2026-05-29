@@ -258,6 +258,76 @@
         </node>
       </children>
     </node>
+    <node name="vendor-identifying">
+      <properties>
+        <help>Vendor-Identifying Vendor-Specific Information (Option 125)</help>
+      </properties>
+      <children>
+        <leafNode name="always-send">
+          <properties>
+            <help>Always send DHCP Option 125</help>
+            <valueless/>
+          </properties>
+        </leafNode>
+        <leafNode name="raw">
+          <properties>
+            <help>Raw DHCP Option 125 payload</help>
+            <valueHelp>
+              <format>hex</format>
+              <description>Option 125 payload without option code and length</description>
+            </valueHelp>
+          </properties>
+        </leafNode>
+        <tagNode name="vendor">
+          <properties>
+            <help>Vendor enterprise number</help>
+            <valueHelp>
+              <format>u32</format>
+              <description>Enterprise number</description>
+            </valueHelp>
+            <constraint>
+              <validator name="numeric" argument="--range 0-4294967295"/>
+            </constraint>
+            <constraintErrorMessage>Enterprise number must be between 0 and 4294967295</constraintErrorMessage>
+          </properties>
+          <children>
+            <leafNode name="data">
+              <properties>
+                <help>Raw vendor data</help>
+                <valueHelp>
+                  <format>hex</format>
+                  <description>Vendor data without enterprise number and length</description>
+                </valueHelp>
+              </properties>
+            </leafNode>
+            <tagNode name="sub-option">
+              <properties>
+                <help>Vendor sub-option code</help>
+                <valueHelp>
+                  <format>u8</format>
+                  <description>Sub-option code</description>
+                </valueHelp>
+                <constraint>
+                  <validator name="numeric" argument="--range 0-255"/>
+                </constraint>
+                <constraintErrorMessage>Sub-option code must be between 0 and 255</constraintErrorMessage>
+              </properties>
+              <children>
+                <leafNode name="data">
+                  <properties>
+                    <help>Sub-option data</help>
+                    <valueHelp>
+                      <format>hex</format>
+                      <description>Sub-option data</description>
+                    </valueHelp>
+                  </properties>
+                </leafNode>
+              </children>
+            </tagNode>
+          </children>
+        </tagNode>
+      </children>
+    </node>
     <leafNode name="wins-server">
       <properties>
         <help>IP address for Windows Internet Name Service (WINS) server</help>
